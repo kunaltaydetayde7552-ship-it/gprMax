@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Generic
@@ -69,14 +71,58 @@ class GeometryObject(Generic[GridType]):
             self.filename_hdf5 = self.filename.with_suffix(".h5")
         else:
             self.filename_hdf5 = self.filename.with_name(self.filename.name + ".h5")
-        database_id = make_database_id(f"{self.filename.name}_materials", prefix="geometry")
-        self.filename_materials = self.filename.parent / f"{database_id}.json"
+        self.filename_materials = self._material_database_path()
 
         # Sizes of arrays to write necessary to update progress bar
         self.solidsize = (float)(np.prod(self.grid_view.size) * np.dtype(np.uint32).itemsize)
         self.rigidsize = (float)(18 * np.prod(self.grid_view.size) * np.dtype(np.int8).itemsize)
         self.IDsize = (float)(6 * np.prod(self.grid_view.size + 1) * np.dtype(np.uint32).itemsize)
         self._base_datawritesize = self.solidsize + self.rigidsize + self.IDsize
+
+    def _material_database_path(self) -> Path:
+        """Choose a sidecar path without overwriting another geometry's data.
+
+        ``make_database_id`` deliberately normalises punctuation and Unicode
+        for the material-database schema.  That means distinct geometry names
+        such as ``layer.1`` and ``layer_1`` can otherwise resolve to the same
+        JSON path.  Keep the historical path when it is free (or already
+        belongs to this HDF5 object); only a real collision receives a stable
+        filename-specific suffix.
+        """
+
+        database_id = make_database_id(f"{self.filename.name}_materials", prefix="geometry")
+        candidate = self.filename.parent / f"{database_id}.json"
+        expected_name = f"Materials for geometry object {self.filename_hdf5.name}"
+
+        if not candidate.exists():
+            return candidate
+
+        try:
+            with candidate.open("r", encoding="utf-8") as stream:
+                document = json.load(stream)
+            existing_name = document.get("database", {}).get("name")
+        except (OSError, AttributeError, TypeError, ValueError):
+            existing_name = None
+
+        if existing_name == expected_name:
+            return candidate
+
+        suffix = hashlib.sha256(self.filename_hdf5.name.encode("utf-8")).hexdigest()[:16]
+        collision_id = f"{database_id}_{suffix}"
+        collision_path = self.filename.parent / f"{collision_id}.json"
+        if collision_path.exists():
+            try:
+                with collision_path.open("r", encoding="utf-8") as stream:
+                    document = json.load(stream)
+                existing_name = document.get("database", {}).get("name")
+            except (OSError, AttributeError, TypeError, ValueError):
+                existing_name = None
+            if existing_name != expected_name:
+                raise FileExistsError(
+                    f"Material database collision for geometry '{self.filename_hdf5.name}': "
+                    f"'{collision_path}' already belongs to another geometry"
+                )
+        return collision_path
 
     @property
     def datawritesize(self):

@@ -305,6 +305,39 @@ class TestMaterialsFile:
         assert document["schema"] == "gprMax-material-database"
         assert document["schema_version"] == 1
 
+    @pytest.mark.parametrize(
+        "first_name,second_name",
+        [("layer.1", "layer_1"), ("层一", "層一")],
+    )
+    def test_distinct_geometry_names_get_distinct_material_sidecars(
+        self,
+        make_geometry_object,
+        null_pbar,
+        make_view_grid,
+        first_name,
+        second_name,
+    ):
+        """Do not let sanitised names overwrite another geometry's database."""
+
+        first = make_geometry_object(grid=make_view_grid(), filename=first_name)
+        first.write_hdf5("first", null_pbar)
+        second = make_geometry_object(grid=make_view_grid(), filename=second_name)
+        second.write_hdf5("second", null_pbar)
+
+        assert first.filename_materials != second.filename_materials
+        assert first.filename_materials.exists()
+        assert second.filename_materials.exists()
+        with h5py.File(first.filename_hdf5) as geometry:
+            assert geometry.attrs["MaterialDatabase"] == first.filename_materials.stem
+        with h5py.File(second.filename_hdf5) as geometry:
+            assert geometry.attrs["MaterialDatabase"] == second.filename_materials.stem
+        assert json.loads(first.filename_materials.read_text())["database"]["name"] == (
+            f"Materials for geometry object {first.filename_hdf5.name}"
+        )
+        assert json.loads(second.filename_materials.read_text())["database"]["name"] == (
+            f"Materials for geometry object {second.filename_hdf5.name}"
+        )
+
     def test_the_constitutive_parameters_are_written(
         self, make_geometry_object, null_pbar, make_view_grid
     ):
